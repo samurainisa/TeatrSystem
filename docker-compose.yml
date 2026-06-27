@@ -1,0 +1,85 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-teatr}
+      POSTGRES_USER: ${POSTGRES_USER:-teatr}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-teatr}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - teatr_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-teatr} -d ${POSTGRES_DB:-teatr}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    build:
+      context: ./backend-spring
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: 8000
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-teatr}
+      POSTGRES_USER: ${POSTGRES_USER:-teatr}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-teatr}
+      CORS_ALLOWED_ORIGINS: http://localhost:${FRONTEND_PORT:-8080},http://127.0.0.1:${FRONTEND_PORT:-8080}
+      JWT_SECRET: ${JWT_SECRET:-unsafe-dev-jwt-secret-change-me-unsafe-dev-jwt-secret-change-me}
+      JWT_ACCESS_MINUTES: ${JWT_ACCESS_MINUTES:-30}
+      JWT_REFRESH_DAYS: ${JWT_REFRESH_DAYS:-7}
+      INIT_ADMIN_ENABLED: "true"
+      INIT_ADMIN_USERNAME: ${INIT_ADMIN_USERNAME:-admin}
+      INIT_ADMIN_PASSWORD: ${INIT_ADMIN_PASSWORD:-admin12345}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/schema > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+
+  seed:
+    image: curlimages/curl:8.5.0
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ "$$SEED_DEMO_DATA" != "true" ]; then
+          echo "SEED_DEMO_DATA=false, пропускаем генерацию демо-данных"
+          exit 0
+        fi
+        echo "Генерируем демо-данные..."
+        curl -fsS -X POST \
+          "http://backend:8000/api/dev/generate-data?users=20&halls=3&plays=10&sessions=30&bookings=50&clear=true"
+        echo ""
+        echo "Демо-данные созданы"
+    restart: "no"
+
+volumes:
+  teatr_pgdata:
